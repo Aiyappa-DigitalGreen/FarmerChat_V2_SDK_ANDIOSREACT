@@ -9,7 +9,6 @@ struct OnboardingView: View {
     @ObservedObject var viewModel: ChatViewModel
 
     @State private var step: Int = 1
-    @State private var langLoadError: Bool = false
 
     private var themeColor: Color {
         colorFromHex(FarmerChat.getConfig().theme?.primaryColor ?? "#2E7D32")
@@ -57,9 +56,8 @@ struct OnboardingView: View {
                 LanguageStep(
                     viewModel: viewModel,
                     themeColor: themeColor,
-                    hasError: langLoadError && viewModel.availableLanguageGroups.isEmpty,
+                    hasError: viewModel.languageLoadFailed && viewModel.availableLanguageGroups.isEmpty,
                     onRetry: {
-                        langLoadError = false
                         viewModel.loadLanguages()
                     }
                 )
@@ -107,7 +105,6 @@ struct OnboardingView: View {
         }
         .onChange(of: step) { newStep in
             if newStep == 2 && viewModel.availableLanguageGroups.isEmpty {
-                langLoadError = false
                 viewModel.loadLanguages()
             }
         }

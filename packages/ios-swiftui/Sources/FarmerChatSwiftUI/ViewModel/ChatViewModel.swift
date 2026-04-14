@@ -74,6 +74,8 @@ internal final class ChatViewModel: ObservableObject {
     @Published private(set) var selectedLanguage: String = "en"
     @Published private(set) var conversationList: [ConversationListItem] = []
     @Published private(set) var availableLanguageGroups: [SupportedLanguageGroup] = []
+    /// Set to true when loadLanguages() fails — lets OnboardingView show a retry button.
+    @Published private(set) var languageLoadFailed: Bool = false
     @Published private(set) var historyLoading: Bool = false
 
     // MARK: - Internal Bookkeeping
@@ -135,13 +137,26 @@ internal final class ChatViewModel: ObservableObject {
     /// on loadLanguages completing before the user types their first message.
     private func syncStoredLanguageIfNeeded() async {
         guard let client = apiClient else { return }
-        let storedId = UserDefaults.standard.string(forKey: "fc_selected_language_id") ?? ""
-        guard !storedId.isEmpty else { return }
+        // Fast path: use the persisted integer language ID directly.
+        var languageId = UserDefaults.standard.string(forKey: "fc_selected_language_id") ?? ""
+        if languageId.isEmpty {
+            // Slow path: resolve the ID from the stored language code using the
+            // already-loaded groups (populated by loadLanguages in onAppear).
+            // This handles the case where the user never explicitly tapped a language
+            // in onboarding and fc_selected_language_id was never persisted.
+            let storedCode = UserDefaults.standard.string(forKey: "fc_selected_language") ?? selectedLanguage
+            if !storedCode.isEmpty,
+               let lang = availableLanguageGroups.flatMap({ $0.languages }).first(where: { $0.code == storedCode }) {
+                languageId = String(lang.id)
+                UserDefaults.standard.set(languageId, forKey: "fc_selected_language_id")
+            }
+        }
+        guard !languageId.isEmpty else { return }
         let userId = await TokenStore.shared.userId
         guard !userId.isEmpty else { return }
         do {
-            try await client.setPreferredLanguage(userId: userId, languageId: storedId)
-            print("[\(Self.tag)] syncStoredLanguageIfNeeded: synced languageId=\(storedId)")
+            try await client.setPreferredLanguage(userId: userId, languageId: languageId)
+            print("[\(Self.tag)] syncStoredLanguageIfNeeded: synced languageId=\(languageId)")
         } catch {
             print("[\(Self.tag)] syncStoredLanguageIfNeeded: failed (will retry next session): \(error)")
         }
@@ -531,6 +546,7 @@ internal final class ChatViewModel: ObservableObject {
             return
         }
         print("[\(Self.tag)] loadLanguages called")
+        languageLoadFailed = false
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -582,6 +598,7 @@ internal final class ChatViewModel: ObservableObject {
                 }
             } catch {
                 print("[\(Self.tag)] loadLanguages FAILED: \(error)")
+                self.languageLoadFailed = true
             }
         }
     }

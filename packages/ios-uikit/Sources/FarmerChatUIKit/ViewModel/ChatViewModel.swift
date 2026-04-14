@@ -103,13 +103,25 @@ internal final class ChatViewModel: ObservableObject {
     /// Called inline from sendQuery on the first message of every session — no loadLanguages needed.
     private func syncStoredLanguageIfNeeded() async {
         guard let client = apiClient else { return }
-        let storedId = SdkPreferences.selectedLanguageId ?? ""
-        guard !storedId.isEmpty else { return }
+        // Fast path: use the persisted integer language ID directly.
+        var languageId = SdkPreferences.selectedLanguageId ?? ""
+        if languageId.isEmpty {
+            // Slow path: resolve the ID from the stored language code using the
+            // already-loaded language list (populated by loadLanguages in viewDidLoad).
+            // This handles the case where the user's integer ID was never persisted.
+            let storedCode = SdkPreferences.selectedLanguage ?? ""
+            if !storedCode.isEmpty,
+               let lang = availableLanguages.first(where: { $0.code == storedCode }) {
+                languageId = String(lang.id)
+                SdkPreferences.selectedLanguageId = languageId
+            }
+        }
+        guard !languageId.isEmpty else { return }
         let userId = await TokenStore.shared.userId
         guard !userId.isEmpty else { return }
         do {
-            try await client.setPreferredLanguage(userId: userId, languageId: storedId)
-            print("[\(Self.tag)] syncStoredLanguageIfNeeded: synced languageId=\(storedId)")
+            try await client.setPreferredLanguage(userId: userId, languageId: languageId)
+            print("[\(Self.tag)] syncStoredLanguageIfNeeded: synced languageId=\(languageId)")
         } catch {
             print("[\(Self.tag)] syncStoredLanguageIfNeeded: failed (will retry next session): \(error)")
         }
