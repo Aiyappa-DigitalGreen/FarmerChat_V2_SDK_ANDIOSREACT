@@ -117,12 +117,12 @@ internal final class ChatViewModel: ObservableObject {
 
     // MARK: - Send query
 
-    func sendQuery(text: String, inputMethod: String = "text", weatherCtaTriggered: Bool = false) {
+    func sendQuery(text: String, inputMethod: String = "text", weatherCtaTriggered: Bool = false, isRetry: Bool = false) {
         guard let client = apiClient else {
             chatState = .error(code: "sdk_not_initialized", message: "SDK not initialized", retryable: false)
             return
         }
-        lastQuery = (text, inputMethod)
+        if !isRetry { lastQuery = (text, inputMethod) }
         let userMsg = ChatMessage(id: UUID().uuidString, role: "user", text: text, inputMethod: inputMethod)
         appendMessage(userMsg)
         chatState = .sending
@@ -161,7 +161,8 @@ internal final class ChatViewModel: ObservableObject {
                     conversationId: convId,
                     messageId: UUID().uuidString,
                     triggeredInputType: inputMethod,
-                    weatherCtaTriggered: weatherCtaTriggered
+                    weatherCtaTriggered: weatherCtaTriggered,
+                    retry: isRetry
                 )
 
                 print("[\(Self.tag)] sendTextPrompt response='\(resp.response ?? "<nil>")' message='\(resp.message ?? "<nil>")' messageId='\(resp.messageId ?? "<nil>")'")
@@ -211,7 +212,7 @@ internal final class ChatViewModel: ObservableObject {
     func retryLastQuery() {
         guard let q = lastQuery else { return }
         chatState = .idle
-        sendQuery(text: q.text, inputMethod: q.inputMethod)
+        sendQuery(text: q.text, inputMethod: q.inputMethod, isRetry: true)
     }
 
     func stopStream() {
@@ -264,11 +265,26 @@ internal final class ChatViewModel: ObservableObject {
                     conversationId: convId, base64Image: base64Image,
                     imageName: imageName, latitude: latitude, longitude: longitude, query: query
                 )
-                let followUps = resp.followUpQuestions ?? []
-                let aiMsg = ChatMessage(id: resp.messageId, role: "assistant",
-                                        text: resp.response, followUps: followUps)
+                let inlineFollowUps = resp.followUpQuestions ?? []
+                let aiMsgId = UUID().uuidString
+                let aiMsg = ChatMessage(
+                    id: aiMsgId, role: "assistant", text: resp.response,
+                    followUps: inlineFollowUps,
+                    hideTtsSpeaker: resp.hideTtsSpeaker ?? false,
+                    serverMessageId: resp.messageId
+                )
                 self.appendMessage(aiMsg)
                 self.chatState = .complete
+                // Prefer the dedicated follow-up endpoint over the inline list.
+                if !resp.messageId.isEmpty {
+                    if let fuResp = try? await client.fetchFollowUpQuestions(messageId: resp.messageId) {
+                        let mapped = fuResp.questions?.map {
+                            FollowUpQuestionOption(followUpQuestionId: $0.followUpQuestionId,
+                                                   question: $0.question, sequence: $0.sequence)
+                        } ?? []
+                        if !mapped.isEmpty { self.updateMessage(id: aiMsgId) { $0.followUps = mapped } }
+                    }
+                }
             } catch {
                 print("[\(Self.tag)] sendQueryWithImage failed: \(error)")
                 self.chatState = .error(code: "image_error", message: error.localizedDescription, retryable: true)
@@ -295,7 +311,7 @@ internal final class ChatViewModel: ObservableObject {
                 let resp = try await client.transcribeAudio(request)
                 if resp.error { throw NetworkError.unknown("Transcription failed") }
                 let text = resp.heardInputQuery ?? ""
-                self.sendQuery(text: text, inputMethod: "voice")
+                self.sendQuery(text: text, inputMethod: "audio")
             } catch {
                 print("[\(Self.tag)] transcribeAudio failed: \(error)")
                 self.chatState = .error(code: "audio_error", message: error.localizedDescription, retryable: true)

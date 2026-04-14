@@ -79,6 +79,9 @@ struct ImageAnalysisResponse: Decodable {
     let messageId: String
     let response: String
     let followUpQuestions: [FollowUpQuestionOption]?
+    let contentProviderLogo: String?
+    let hideTtsSpeaker: Bool?
+    let points: Int?
 }
 
 // MARK: - Follow-up questions

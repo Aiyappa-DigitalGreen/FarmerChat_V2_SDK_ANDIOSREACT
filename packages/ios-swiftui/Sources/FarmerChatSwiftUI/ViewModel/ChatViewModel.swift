@@ -161,7 +161,9 @@ internal final class ChatViewModel: ObservableObject {
         imageData: String? = nil,
         weatherCtaTriggered: Bool = false,
         imageLatitude: String? = nil,
-        imageLongitude: String? = nil
+        imageLongitude: String? = nil,
+        transcriptionId: String? = nil,
+        isRetry: Bool = false
     ) {
         guard let client = apiClient else {
             chatState = .error(code: "sdk_not_initialized",
@@ -170,7 +172,7 @@ internal final class ChatViewModel: ObservableObject {
             return
         }
 
-        lastQuery = (text: text, inputMethod: inputMethod, imageData: imageData)
+        if !isRetry { lastQuery = (text: text, inputMethod: inputMethod, imageData: imageData) }
 
         let userMessageId = UUID().uuidString
         appendMessage(ChatMessage(
@@ -246,7 +248,9 @@ internal final class ChatViewModel: ObservableObject {
                         conversationId: convId,
                         messageId: clientMessageId,
                         triggeredInputType: inputMethod,
-                        weatherCtaTriggered: weatherCtaTriggered
+                        transcriptionId: transcriptionId,
+                        weatherCtaTriggered: weatherCtaTriggered,
+                        retry: isRetry
                     )
                     print("[\(Self.tag)] sendTextPrompt response field='\(resp.response ?? "<nil>")' message='\(resp.message ?? "<nil>")' messageId='\(resp.messageId ?? "<nil>")'")
                     let answerText = resp.response ?? resp.message ?? ""
@@ -309,7 +313,7 @@ internal final class ChatViewModel: ObservableObject {
     func retryLastQuery() {
         guard let q = lastQuery else { return }
         chatState = .idle
-        sendQuery(text: q.text, inputMethod: q.inputMethod, imageData: q.imageData)
+        sendQuery(text: q.text, inputMethod: q.inputMethod, imageData: q.imageData, isRetry: true)
     }
 
     /// Start a fresh conversation.
@@ -413,11 +417,11 @@ internal final class ChatViewModel: ObservableObject {
         }
     }
 
-    func transcribeAudio(_ request: TranscribeAudioRequest) async -> String? {
+    func transcribeAudio(_ request: TranscribeAudioRequest) async -> TranscribeAudioResponse? {
         guard let client = apiClient else { return nil }
         do {
             let resp = try await client.transcribeAudio(request)
-            return resp.error ? nil : resp.heardInputQuery
+            return resp.error ? nil : resp
         } catch {
             print("[\(Self.tag)] transcribeAudio failed: \(error)")
             return nil
@@ -447,8 +451,9 @@ internal final class ChatViewModel: ObservableObject {
                 conversationId: self.conversationId,
                 language: self.selectedLanguage.isEmpty ? nil : self.selectedLanguage
             )
-            let transcript = await self.transcribeAudio(request)
-            guard let transcript, !transcript.trimmingCharacters(in: .whitespaces).isEmpty else {
+            let transcribeResp = await self.transcribeAudio(request)
+            let transcript = transcribeResp?.heardInputQuery?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !transcript.isEmpty else {
                 self.messages = self.messages.map {
                     $0.id == audioMsgId ? ChatMessage(id: $0.id, role: "user", text: "⚠️ Could not understand audio", inputMethod: "audio") : $0
                 }
@@ -458,7 +463,8 @@ internal final class ChatViewModel: ObservableObject {
             self.messages = self.messages.map {
                 $0.id == audioMsgId ? ChatMessage(id: $0.id, role: "user", text: transcript, inputMethod: "audio") : $0
             }
-            self.sendQuery(text: transcript, inputMethod: "audio")
+            // Pass transcriptionId forward so the server can correlate the STT and text calls.
+            self.sendQuery(text: transcript, inputMethod: "audio", transcriptionId: transcribeResp?.transcriptionId)
         }
     }
 
