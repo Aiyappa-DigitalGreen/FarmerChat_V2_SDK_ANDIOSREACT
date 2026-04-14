@@ -472,6 +472,7 @@ internal class ChatViewModel : ViewModel() {
                 val history = client.getChatHistory(conversationListItem.conversationId)
                 conversationId = conversationListItem.conversationId
                 _messages.value = processHistoryItems(history.data)
+                _chatState.value = ChatUiState.Idle   // re-enable input bar after history restores
                 _currentScreen.value = Screen.Chat
             } catch (e: Exception) {
                 Log.w(TAG, "loadConversation failed: ${e.message}")
@@ -780,6 +781,7 @@ internal class ChatViewModel : ViewModel() {
                 text = item.queryText ?: "",
                 timestamp = System.currentTimeMillis(),
                 inputMethod = "image",
+                imageData = item.queryMediaFileUrl,
                 serverMessageId = item.messageId,
             )
             3 -> ChatMessage(   // AI text response

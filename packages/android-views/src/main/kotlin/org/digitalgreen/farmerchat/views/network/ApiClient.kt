@@ -317,6 +317,7 @@ internal class ApiClient(
         triggeredInputType: String = "text",
         transcriptionId: String? = null,
         weatherCtaTriggered: Boolean = false,
+        retry: Boolean = false,
     ): TextPromptResponse {
         val body = JSONObject().apply {
             put("query", query)
@@ -325,7 +326,7 @@ internal class ApiClient(
             put("triggered_input_type", triggeredInputType)
             put("use_entity_extraction", true)
             put("weather_cta_triggered", weatherCtaTriggered)
-            put("retry", false)
+            put("retry", retry)
             if (transcriptionId != null) put("transcription_id", transcriptionId)
         }
         val text = postJson(EP_TEXT_PROMPT, body, readTimeout = aiReadTimeoutMs)

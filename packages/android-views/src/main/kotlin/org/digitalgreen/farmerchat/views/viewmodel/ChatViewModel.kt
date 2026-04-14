@@ -137,7 +137,7 @@ internal class ChatViewModel : ViewModel() {
     }
 
     @Suppress("UNUSED_PARAMETER")
-    fun sendQuery(text: String, inputMethod: String = "text", imageData: String? = null, weatherCtaTriggered: Boolean = false) {
+    fun sendQuery(text: String, inputMethod: String = "text", imageData: String? = null, weatherCtaTriggered: Boolean = false, isRetry: Boolean = false) {
         try {
             val client = apiClient ?: run {
                 _chatState.value = ChatUiState.Error(
@@ -191,6 +191,7 @@ internal class ChatViewModel : ViewModel() {
                         messageId = clientMessageId,
                         triggeredInputType = inputMethod,
                         weatherCtaTriggered = weatherCtaTriggered,
+                        retry = isRetry,
                     )
 
                     val answerText = response.response ?: response.message ?: ""
@@ -202,6 +203,7 @@ internal class ChatViewModel : ViewModel() {
                             text = answerText,
                             timestamp = System.currentTimeMillis(),
                             followUps = response.followUpQuestions,
+                            hideTtsSpeaker = response.hideTtsSpeaker ?: false,
                             serverMessageId = response.messageId,
                         )
                     )
@@ -268,7 +270,7 @@ internal class ChatViewModel : ViewModel() {
         try {
             val (text, inputMethod, imageData) = lastQuery ?: return
             _chatState.value = ChatUiState.Idle
-            sendQuery(text = text, inputMethod = inputMethod, imageData = imageData)
+            sendQuery(text = text, inputMethod = inputMethod, imageData = imageData, isRetry = true)
         } catch (e: Exception) {
             Log.w(TAG, "retryLastQuery failed", e)
         }
@@ -324,16 +326,17 @@ internal class ChatViewModel : ViewModel() {
                     Log.e(TAG, "loadConversation: SDK not initialized")
                     return@launch
                 }
-                conversationId = conversation.conversationId
-                _messages.value = emptyList()
-                _chatState.value = ChatUiState.Idle
                 ensureGuestTokensSuspend()
+                // Fetch BEFORE mutating state so a failure leaves current chat intact.
                 val history = client.getChatHistory(conversation.conversationId)
+                conversationId = conversation.conversationId
                 _messages.value = processHistoryItems(history.data)
-                // Signal HistoryFragment to navigate back to chat after messages are ready
+                _chatState.value = ChatUiState.Idle   // re-enable input bar
+                // Signal HistoryFragment to navigate back to chat
                 _navigateToChat.value = true
             } catch (e: Exception) {
                 Log.w(TAG, "loadConversation failed: ${e.message}")
+                emitEvent(FarmerChatEvent.Error("history_error", e.message ?: "Failed to load conversation"))
             }
         }
     }
@@ -412,6 +415,7 @@ internal class ChatViewModel : ViewModel() {
                 text = item.queryText ?: "",
                 timestamp = System.currentTimeMillis(),
                 inputMethod = "image",
+                imageData = item.queryMediaFileUrl,
                 serverMessageId = item.messageId,
             )
             3 -> ChatMessage(
@@ -426,6 +430,7 @@ internal class ChatViewModel : ViewModel() {
                         question = q.question,
                     )
                 } ?: emptyList(),
+                hideTtsSpeaker = item.hideTtsSpeaker ?: false,
                 serverMessageId = item.messageId,
             )
             7 -> null
@@ -624,6 +629,7 @@ internal class ChatViewModel : ViewModel() {
                         id = aiMsgId, role = "assistant", text = resp.response,
                         timestamp = System.currentTimeMillis(),
                         followUps = inlineFollowUps,
+                        hideTtsSpeaker = resp.hideTtsSpeaker ?: false,
                         serverMessageId = resp.messageId,
                     )
                 }
@@ -667,6 +673,7 @@ internal class ChatViewModel : ViewModel() {
                     text = resp.response ?: resp.message ?: "",
                     timestamp = System.currentTimeMillis(),
                     followUps = inlineFollowUps,
+                    hideTtsSpeaker = resp.hideTtsSpeaker ?: false,
                     serverMessageId = resp.messageId,
                 )
             }
