@@ -23,6 +23,7 @@ struct FarmerChatDemoApp: App {
         FarmerChatUIKit.FarmerChat.shared.initialize(
             config: FarmerChatUIKit.FarmerChatConfig(
                 apiKey:          Self.apiKey,
+                baseUrl:         "https://farmerchat.farmstack.co/mobile-app-dev",
                 weatherTemp:     "28°C ☀️",
                 weatherLocation: "Coorg, Karnataka",
                 cropName:        "Rice"

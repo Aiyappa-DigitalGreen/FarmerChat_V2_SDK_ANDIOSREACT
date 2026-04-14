@@ -203,7 +203,7 @@ public struct FarmerChatConfig {
 
     public init(
         apiKey: String = "",
-        baseUrl: String = "https://api.farmerchat.digitalgreen.org",
+        baseUrl: String = "https://farmerchat.farmstack.co/mobile-app-dev",
         partnerId: String? = nil,
         sessionId: String? = nil,
         location: (lat: Double, lng: Double)? = nil,

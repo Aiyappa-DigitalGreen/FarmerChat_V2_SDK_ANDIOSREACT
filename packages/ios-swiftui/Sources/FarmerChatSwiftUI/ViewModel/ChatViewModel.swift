@@ -241,6 +241,7 @@ internal final class ChatViewModel: ObservableObject {
                         hideTtsSpeaker: resp.hideTtsSpeaker ?? false,
                         serverMessageId: resp.messageId
                     ))
+                    self.chatState = .complete
                 } else {
                     // Text prompt
                     let resp = try await client.sendTextPrompt(
@@ -267,6 +268,8 @@ internal final class ChatViewModel: ObservableObject {
                         hideTtsSpeaker: resp.hideTtsSpeaker ?? false,
                         serverMessageId: resp.messageId
                     ))
+                    // Show the answer immediately — follow-ups load asynchronously below.
+                    self.chatState = .complete
 
                     // Fetch follow-up questions via dedicated endpoint (preferred source).
                     // Falls back to inline follow_up_questions already appended above.
@@ -282,7 +285,6 @@ internal final class ChatViewModel: ObservableObject {
                     }
                 }
 
-                self.chatState = .complete
                 let latencyMs = Int64(Date().timeIntervalSince(sendStart) * 1000)
                 self.emitEvent(.responseReceived(sessionId: self.sessionId,
                                                   responseId: clientMessageId,

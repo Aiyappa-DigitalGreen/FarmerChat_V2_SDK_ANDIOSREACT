@@ -103,8 +103,8 @@ struct ImageAnalysisResponse: Decodable {
 // MARK: - Follow-up questions response
 
 struct FollowUpQuestionsResponse: Decodable {
-    let messageId: String
-    let sectionMessageId: String
+    let messageId: String?
+    let sectionMessageId: String?
     let questions: [FollowUpQuestion]?
 }
 
