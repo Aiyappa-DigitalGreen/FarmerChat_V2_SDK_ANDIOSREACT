@@ -61,7 +61,8 @@ public final class FarmerChat {
             baseUrl: config.baseUrl,
             sdkApiKey: config.sdkApiKey,
             deviceInfo: deviceInfo,
-            timeoutMs: config.requestTimeoutMs
+            timeoutMs: config.requestTimeoutMs,
+            aiTimeoutMs: config.aiReadTimeoutMs
         )
 
         let monitor = ConnectivityMonitor()
@@ -99,6 +100,16 @@ public final class FarmerChat {
             Text("FarmerChat SDK not initialized")
                 .foregroundColor(.secondary)
         }
+    }
+
+    /// Update weather widget data without resetting tokens or chat state.
+    /// Call this after a location/weather fetch to refresh the weather card.
+    public func updateWeather(temp: String, location: String, cropName: String? = nil) {
+        config?.weatherTemp = temp
+        config?.weatherLocation = location
+        if let cropName { config?.cropName = cropName }
+        // Push the new values into the ViewModel so SwiftUI re-renders the weather widget.
+        chatViewModel?.updateWeather(temp: temp, location: location, cropName: cropName)
     }
 
     /// Destroy the SDK and release all resources.

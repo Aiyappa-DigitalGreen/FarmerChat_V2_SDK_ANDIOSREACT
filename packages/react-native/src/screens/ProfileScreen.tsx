@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { useChatContext as useChat } from '../ChatProvider';
 import { useFarmerChatConfig } from '../FarmerChat';
+import type { SupportedLanguage } from '../models/responses';
 
 // ---------------------------------------------------------------------------
 // Sub-components
@@ -38,9 +39,7 @@ function TopBar({ onBack, primaryColor }: TopBarProps) {
 }
 
 interface LanguageOptionProps {
-  code: string;
-  name: string;
-  nativeName: string;
+  language: SupportedLanguage;
   isSelected: boolean;
   primaryColor: string;
   secondaryColor: string;
@@ -48,14 +47,14 @@ interface LanguageOptionProps {
 }
 
 function LanguageOption({
-  code,
-  name,
-  nativeName,
+  language,
   isSelected,
   primaryColor,
   secondaryColor,
   onSelect,
 }: LanguageOptionProps) {
+  const displayName = language.display_name || language.name;
+  const subName = language.name !== displayName ? language.name : null;
   return (
     <Pressable
       style={[
@@ -73,11 +72,11 @@ function LanguageOption({
         <Text
           style={[styles.languageNative, isSelected && { color: primaryColor }]}
         >
-          {nativeName}
+          {displayName}
         </Text>
-        <Text style={styles.languageName}>{name}</Text>
+        {subName ? <Text style={styles.languageName}>{subName}</Text> : null}
       </View>
-      <Text style={styles.languageCode}>{code.toUpperCase()}</Text>
+      <Text style={styles.languageCode}>{language.code.toUpperCase()}</Text>
       {isSelected && (
         <View style={[styles.checkmark, { backgroundColor: primaryColor }]}>
           <Text style={styles.checkmarkText}>{'\u2713'}</Text>
@@ -95,11 +94,14 @@ export function ProfileScreen() {
   const config = useFarmerChatConfig();
   const {
     selectedLanguage,
-    availableLanguages,
+    availableLanguageGroups,
     loadLanguages,
     setLanguage,
+    setPreferredLanguage,
     navigateTo,
   } = useChat();
+
+  const availableLanguages = availableLanguageGroups.flatMap(g => g.languages);
 
   const primaryColor = config.theme?.primaryColor ?? '#1B6B3A';
   const secondaryColor = config.theme?.secondaryColor ?? '#F0F7F2';
@@ -130,15 +132,15 @@ export function ProfileScreen() {
   }, [navigateTo]);
 
   const handleLanguageSelect = useCallback(
-    (code: string) => {
+    (lang: SupportedLanguage) => {
       try {
-        setLanguage(code);
+        setPreferredLanguage(lang);
         navigateTo('chat');
       } catch {
         // Language change failure is non-critical
       }
     },
-    [setLanguage, navigateTo],
+    [setPreferredLanguage, navigateTo],
   );
 
   return (
@@ -165,14 +167,12 @@ export function ProfileScreen() {
             <View style={styles.languageList}>
               {availableLanguages.map((lang) => (
                 <LanguageOption
-                  key={lang.code}
-                  code={lang.code}
-                  name={lang.name}
-                  nativeName={lang.nativeName}
+                  key={String(lang.id)}
+                  language={lang}
                   isSelected={selectedLanguage === lang.code}
                   primaryColor={primaryColor}
                   secondaryColor={secondaryColor}
-                  onSelect={() => handleLanguageSelect(lang.code)}
+                  onSelect={() => handleLanguageSelect(lang)}
                 />
               ))}
             </View>
@@ -185,7 +185,7 @@ export function ProfileScreen() {
         {showPoweredBy && (
           <Text style={styles.poweredBy}>Powered by FarmerChat</Text>
         )}
-        <Text style={styles.version}>v0.0.0</Text>
+        <Text style={styles.version}>v1.0.0</Text>
       </View>
     </View>
   );

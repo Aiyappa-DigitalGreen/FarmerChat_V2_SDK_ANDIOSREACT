@@ -123,7 +123,7 @@ struct ProfileView: View {
                     .foregroundColor(textMuted)
                     .padding(.top, 8)
             }
-            Text("SDK v0.0.0")
+            Text("SDK v\(FarmerChatConstants.sdkVersion)")
                 .font(.system(size: 11))
                 .foregroundColor(textMuted.opacity(0.6))
                 .padding(.bottom, 16)

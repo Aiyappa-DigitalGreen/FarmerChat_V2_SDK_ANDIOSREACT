@@ -36,6 +36,8 @@ internal final class ApiClient {
     private let sdkApiKey: String
     private let deviceInfo: String
     private let timeoutInterval: TimeInterval
+    /// Longer timeout for LLM inference endpoints (text prompt, image analysis, TTS, STT).
+    private let aiTimeoutInterval: TimeInterval
     private let session: URLSession
     private let refreshHandler: TokenRefreshHandler
 
@@ -56,13 +58,15 @@ internal final class ApiClient {
         baseUrl: String,
         sdkApiKey: String,
         deviceInfo: String,
-        timeoutMs: Int = 15_000
+        timeoutMs: Int = 15_000,
+        aiTimeoutMs: Int = 60_000
     ) {
         let trimmed = baseUrl.trimmingCharacters(in: .init(charactersIn: "/"))
         self.baseURL = URL(string: trimmed)!
         self.sdkApiKey = sdkApiKey
         self.deviceInfo = deviceInfo
         self.timeoutInterval = TimeInterval(timeoutMs) / 1_000.0
+        self.aiTimeoutInterval = TimeInterval(aiTimeoutMs) / 1_000.0
         self.session = URLSession.shared
         self.refreshHandler = TokenRefreshHandler(baseUrl: trimmed, sdkApiKey: sdkApiKey)
     }
@@ -72,7 +76,9 @@ internal final class ApiClient {
     private func applyAuthHeaders(_ request: inout URLRequest, accessToken: String) {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue(sdkApiKey, forHTTPHeaderField: "X-SDK-Key")
+        if !sdkApiKey.isEmpty {
+            request.setValue(sdkApiKey, forHTTPHeaderField: "X-SDK-Key")
+        }
         request.setValue("v2", forHTTPHeaderField: "Build-Version")
         request.setValue(deviceInfo, forHTTPHeaderField: "Device-Info")
     }
@@ -80,17 +86,19 @@ internal final class ApiClient {
     // MARK: - Generic helpers
 
     /// POST JSON body; handles 401 by refreshing once and retrying.
+    /// - Parameter timeout: Request timeout. Pass `aiTimeoutInterval` for LLM inference calls.
     private func postJSON<Req: Encodable, Res: Decodable>(
         path: String,
         body: Req,
         responseType: Res.Type,
+        timeout: TimeInterval? = nil,
         retry: Bool = false
     ) async throws -> Res {
         let url = baseURL.appendingPathComponent(path)
         Self.logger.debug("→ POST \(url.absoluteString)")
         let accessToken = await TokenStore.shared.accessToken
 
-        var request = URLRequest(url: url, timeoutInterval: timeoutInterval)
+        var request = URLRequest(url: url, timeoutInterval: timeout ?? timeoutInterval)
         request.httpMethod = "POST"
         applyAuthHeaders(&request, accessToken: accessToken)
         let encodedBody = try encoder.encode(body)
@@ -122,9 +130,9 @@ internal final class ApiClient {
             throw NetworkError.serverError(http.statusCode, body)
         }
 
-        // Debug: log raw response body so field-mapping issues are visible in Xcode console
+        // Always print raw response so it's visible in the Xcode console without enabling debug logs
         if let rawBody = String(data: data, encoding: .utf8) {
-            Self.logger.debug("← POST \(url.lastPathComponent) raw: \(rawBody)")
+            print("[FC.ApiClient] ← POST \(url.lastPathComponent) raw: \(rawBody)")
         }
 
         return try decoder.decode(Res.self, from: data)
@@ -178,6 +186,14 @@ internal final class ApiClient {
     struct NewConversationBody: Encodable {
         let userId: String
         let contentProviderId: String?
+
+        // Omit contentProviderId entirely when nil — matching Android's behaviour.
+        private enum CodingKeys: String, CodingKey { case userId, contentProviderId }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(userId, forKey: .userId)
+            try c.encodeIfPresent(contentProviderId, forKey: .contentProviderId)
+        }
     }
 
     func createNewConversation(userId: String, contentProviderId: String?) async throws -> NewConversationResponse {
@@ -193,18 +209,42 @@ internal final class ApiClient {
     struct TextPromptBody: Encodable {
         let query: String
         let conversationId: String
-        let messageId: String
+        let messageId: String        // always sent; "" when no client ID needed
+        let statementId: String?     // only sent when non-empty (read_full_advice); omitted for text queries
         let triggeredInputType: String
         let transcriptionId: String?
         let useEntityExtraction: Bool
         let weatherCtaTriggered: Bool
         let retry: Bool
+
+        // statementId and transcriptionId are omitted from the JSON when nil/empty —
+        // matching Android which only adds them when non-null.
+        private enum CodingKeys: String, CodingKey {
+            case query, conversationId, messageId, statementId, triggeredInputType
+            case transcriptionId, useEntityExtraction, weatherCtaTriggered, retry
+        }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(query, forKey: .query)
+            try c.encode(conversationId, forKey: .conversationId)
+            try c.encode(messageId, forKey: .messageId)
+            // Only include statement_id when it carries a real value (read_full_advice flow).
+            if let sid = statementId, !sid.isEmpty {
+                try c.encode(sid, forKey: .statementId)
+            }
+            try c.encode(triggeredInputType, forKey: .triggeredInputType)
+            try c.encodeIfPresent(transcriptionId, forKey: .transcriptionId)
+            try c.encode(useEntityExtraction, forKey: .useEntityExtraction)
+            try c.encode(weatherCtaTriggered, forKey: .weatherCtaTriggered)
+            try c.encode(retry, forKey: .retry)
+        }
     }
 
     func sendTextPrompt(
         query: String,
         conversationId: String,
-        messageId: String,
+        messageId: String = "",
+        statementId: String? = nil,
         triggeredInputType: String = "text",
         transcriptionId: String? = nil,
         useEntityExtraction: Bool = true,
@@ -217,13 +257,15 @@ internal final class ApiClient {
                 query: query,
                 conversationId: conversationId,
                 messageId: messageId,
+                statementId: statementId,
                 triggeredInputType: triggeredInputType,
                 transcriptionId: transcriptionId,
                 useEntityExtraction: useEntityExtraction,
                 weatherCtaTriggered: weatherCtaTriggered,
                 retry: retry
             ),
-            responseType: TextPromptResponse.self
+            responseType: TextPromptResponse.self,
+            timeout: aiTimeoutInterval
         )
     }
 
@@ -261,7 +303,8 @@ internal final class ApiClient {
                 imageName: imageName,
                 retry: retry
             ),
-            responseType: ImageAnalysisResponse.self
+            responseType: ImageAnalysisResponse.self,
+            timeout: aiTimeoutInterval
         )
     }
 
@@ -296,7 +339,8 @@ internal final class ApiClient {
         try await postJSON(
             path: Endpoint.synthesiseAudio,
             body: SynthesiseBody(messageId: messageId, text: text, userId: userId),
-            responseType: SynthesiseAudioResponse.self
+            responseType: SynthesiseAudioResponse.self,
+            timeout: aiTimeoutInterval
         )
     }
 
@@ -308,12 +352,14 @@ internal final class ApiClient {
         }
 
         let boundary = "Boundary-\(UUID().uuidString)"
-        var req = URLRequest(url: url, timeoutInterval: timeoutInterval)
+        var req = URLRequest(url: url, timeoutInterval: aiTimeoutInterval)
         req.httpMethod = "POST"
 
         let accessToken = await TokenStore.shared.accessToken
         req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        req.setValue(sdkApiKey, forHTTPHeaderField: "X-SDK-Key")
+        if !sdkApiKey.isEmpty {
+            req.setValue(sdkApiKey, forHTTPHeaderField: "X-SDK-Key")
+        }
         req.setValue("v2", forHTTPHeaderField: "Build-Version")
         req.setValue(deviceInfo, forHTTPHeaderField: "Device-Info")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -415,9 +461,10 @@ internal final class ApiClient {
     // MARK: - Supported languages
 
     /// Fetch the list of supported languages grouped by country.
-    func getSupportedLanguages(countryCode: String? = nil) async throws -> [SupportedLanguageGroup] {
+    func getSupportedLanguages(countryCode: String? = nil, stateCode: String? = nil) async throws -> [SupportedLanguageGroup] {
         var params: [String: String] = [:]
-        if let code = countryCode { params["country_code"] = code }
+        if let code = countryCode, !code.isEmpty { params["country_code"] = code }
+        if let state = stateCode, !state.isEmpty { params["state"] = state }
         let queryString = params.isEmpty ? "" : "?\(params.map { "\($0.key)=\($0.value)" }.joined(separator: "&"))"
         let url = URL(string: "\(baseURL)/\(Endpoint.supportedLanguages)\(queryString)")!
         let accessToken = await TokenStore.shared.accessToken

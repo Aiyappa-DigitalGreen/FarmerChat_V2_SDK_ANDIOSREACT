@@ -84,6 +84,9 @@ public struct FarmerChatConfig {
     public var showPoweredBy: Bool
     public var maxMessagesInMemory: Int
     public var requestTimeoutMs: Int
+    /// Read timeout in ms for AI inference endpoints (text prompt, image analysis, TTS, STT).
+    /// LLM responses can take 20–45 s, so this should be well above requestTimeoutMs.
+    public var aiReadTimeoutMs: Int
     public var maxImageDimension: Int
     public var imageCompressionQuality: Int
 
@@ -99,6 +102,9 @@ public struct FarmerChatConfig {
     /// ISO 3166-1 alpha-2 country code hint (e.g. "IN"). Used as fallback when
     /// the server's IP-geo response does not include a country code.
     public var countryCode: String
+
+    /// State/province code for more localised language lists (optional, e.g. "KA" for Karnataka).
+    public var stateCode: String?
 
     /// Global event callback for SDK lifecycle events.
     public var onEvent: ((FarmerChatEvent) -> Void)?
@@ -119,11 +125,13 @@ public struct FarmerChatConfig {
         showPoweredBy: Bool = true,
         maxMessagesInMemory: Int = 50,
         requestTimeoutMs: Int = 15_000,
+        aiReadTimeoutMs: Int = 60_000,
         maxImageDimension: Int = 300,
         imageCompressionQuality: Int = 80,
         weatherTemp: String? = nil,
         weatherLocation: String? = nil,
         cropName: String? = nil,
+        stateCode: String? = nil,
         onEvent: ((FarmerChatEvent) -> Void)? = nil
     ) {
         self.baseUrl = baseUrl
@@ -141,11 +149,13 @@ public struct FarmerChatConfig {
         self.showPoweredBy = showPoweredBy
         self.maxMessagesInMemory = maxMessagesInMemory
         self.requestTimeoutMs = requestTimeoutMs
+        self.aiReadTimeoutMs = aiReadTimeoutMs
         self.maxImageDimension = maxImageDimension
         self.imageCompressionQuality = imageCompressionQuality
         self.weatherTemp = weatherTemp
         self.weatherLocation = weatherLocation
         self.cropName = cropName
+        self.stateCode = stateCode
         self.onEvent = onEvent
     }
 }

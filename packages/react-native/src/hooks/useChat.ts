@@ -7,6 +7,7 @@ import { GuestApiClient } from '../network/GuestApiClient';
 import type {
   ConversationListItem,
   ConversationChatHistoryMessageItem,
+  SupportedLanguage,
   SupportedLanguageGroup,
 } from '../models/responses';
 import type { TriggeredInputType } from '../models/requests';
@@ -47,9 +48,11 @@ export interface UseChatReturn {
   conversationList: ConversationListItem[];
   availableLanguageGroups: SupportedLanguageGroup[];
   errorMessage: string | null;
+  historyLoading: boolean;
 
   // Actions
   sendQuery: (text: string, inputMethod?: TriggeredInputType, imageData?: string, weatherCtaTriggered?: boolean) => Promise<void>;
+  sendReadFullAdvice: (query: string, statementId: string) => Promise<void>;
   sendWeatherQuery: (question: string) => Promise<void>;
   sendFollowUp: (text: string, followUpQuestionId?: string) => Promise<void>;
   retryLastQuery: () => Promise<void>;
@@ -62,6 +65,7 @@ export interface UseChatReturn {
   transcribeAndSendAudio: (base64Audio: string, format?: string) => Promise<void>;
   sendQueryWithImage: (caption: string, base64Image: string) => Promise<void>;
   setLanguage: (code: string) => void;
+  setPreferredLanguage: (language: SupportedLanguage) => void;
   navigateTo: (screen: Screen) => void;
   setIsConnected: (connected: boolean) => void;
 }
@@ -109,6 +113,7 @@ export function useChat(): UseChatReturn {
   const [conversationList, setConversationList] = useState<ConversationListItem[]>([]);
   const [availableLanguageGroups, setAvailableLanguageGroups] = useState<SupportedLanguageGroup[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   // --- Init API client + determine initial screen ---
   useEffect(() => {
@@ -179,6 +184,8 @@ export function useChat(): UseChatReturn {
     inputMethod: TriggeredInputType = 'text',
     imageData?: string,
     weatherCtaTriggered: boolean = false,
+    statementId?: string,
+    overrideMessageId?: string,
   ) => {
     const client = apiClientRef.current;
     if (!client) {
@@ -207,7 +214,9 @@ export function useChat(): UseChatReturn {
     try {
       await ensureTokens();
       const conversationId = await ensureConversation();
-      const clientMessageId = generateId();
+      // For read_full_advice the caller supplies an explicit messageId (empty string);
+      // for all other types generate a fresh client UUID.
+      const clientMessageId = overrideMessageId ?? generateId();
 
       if (imageData) {
         const resp = await client.sendImageAnalysis({
@@ -237,6 +246,7 @@ export function useChat(): UseChatReturn {
           query: text,
           conversation_id: conversationId,
           message_id: clientMessageId,
+          ...(statementId ? { statement_id: statementId } : {}),
           triggered_input_type: inputMethod,
           weather_cta_triggered: weatherCtaTriggered,
           use_entity_extraction: true,
@@ -244,20 +254,46 @@ export function useChat(): UseChatReturn {
         });
 
         const answerText = resp.response ?? resp.message ?? '';
+        const inlineFollowUps = resp.follow_up_questions?.map(f => ({
+          follow_up_question_id: f.follow_up_question_id,
+          question: f.question,
+          sequence: f.sequence,
+        })) ?? [];
+        const aiMsgId = generateId();
         appendMessage({
-          id: generateId(),
+          id: aiMsgId,
           role: 'assistant',
           text: answerText,
           timestamp: Date.now(),
-          followUps: resp.follow_up_questions?.map(f => ({
-            follow_up_question_id: f.follow_up_question_id,
-            question: f.question,
-            sequence: f.sequence,
-          })) ?? [],
+          followUps: inlineFollowUps,
           contentProviderLogo: resp.content_provider_logo,
           hideTtsSpeaker: resp.hide_tts_speaker ?? false,
           serverMessageId: resp.message_id,
         });
+
+        // Fetch follow-ups from the dedicated endpoint if not supplied inline
+        if (
+          inlineFollowUps.length === 0 &&
+          resp.hide_follow_up_question !== true &&
+          resp.message_id
+        ) {
+          client.getFollowUpQuestions(resp.message_id)
+            .then(fuResp => {
+              const fetched = fuResp.questions?.map(q => ({
+                follow_up_question_id: q.follow_up_question_id,
+                question: q.question,
+                sequence: q.sequence,
+              })) ?? [];
+              if (fetched.length > 0) {
+                setMessages(prev =>
+                  prev.map(m =>
+                    m.id === aiMsgId ? { ...m, followUps: fetched } : m
+                  )
+                );
+              }
+            })
+            .catch(() => { /* non-fatal */ });
+        }
       }
 
       setChatState('idle');
@@ -283,6 +319,14 @@ export function useChat(): UseChatReturn {
 
   const sendWeatherQuery = useCallback(async (question: string) => {
     await sendQuery(question, 'text', undefined, true);
+  }, [sendQuery]);
+
+  // ---------------------------------------------------------------------------
+  // sendReadFullAdvice
+  // ---------------------------------------------------------------------------
+
+  const sendReadFullAdvice = useCallback(async (query: string, statementId: string) => {
+    await sendQuery(query, 'read_full_advice', undefined, false, statementId, '');
   }, [sendQuery]);
 
   // ---------------------------------------------------------------------------
@@ -319,6 +363,7 @@ export function useChat(): UseChatReturn {
       return;
     }
     console.log('[FC.useChat] loadConversationList: fetching…');
+    setHistoryLoading(true);
     try {
       await ensureTokens();
       const list = await client.getConversationList();
@@ -327,6 +372,8 @@ export function useChat(): UseChatReturn {
     } catch (err) {
       console.error('[FC.useChat] loadConversationList FAILED:', err);
       throw err;
+    } finally {
+      setHistoryLoading(false);
     }
   }, [ensureTokens]);
 
@@ -388,14 +435,20 @@ export function useChat(): UseChatReturn {
   const transcribeAndSendAudio = useCallback(async (base64Audio: string, format = 'LINEAR16'): Promise<void> => {
     const client = apiClientRef.current;
     if (!client) return;
+
+    // Show placeholder user bubble immediately
     const audioMsgId = generateId();
-    setMessages(prev => [...prev, {
-      id: audioMsgId, role: 'user', text: '🎤 …', timestamp: Date.now(), inputMethod: 'audio',
-    }]);
+    appendMessage({
+      id: audioMsgId, role: 'user', text: '🎤 …', timestamp: Date.now(),
+      inputMethod: 'audio', followUps: [], hideTtsSpeaker: false,
+    });
     setChatState('sending');
+    setErrorMessage(null);
+
     try {
       await ensureTokens();
       const convId = await ensureConversation();
+
       const transcribeResp = await client.transcribeAudio({
         conversation_id: convId,
         query: base64Audio,
@@ -405,19 +458,72 @@ export function useChat(): UseChatReturn {
         editable_transcription: true,
       });
       const transcript = transcribeResp.error ? null : (transcribeResp.heard_input_query ?? null);
+
       if (!transcript) {
         setMessages(prev => prev.map(m => m.id === audioMsgId
           ? { ...m, text: '⚠️ Could not understand audio' } : m));
         setChatState('idle');
         return;
       }
+
+      // Update user bubble in-place (no second bubble)
       setMessages(prev => prev.map(m => m.id === audioMsgId ? { ...m, text: transcript } : m));
-      // Send the transcribed text via the standard text query flow
-      await sendQuery(transcript, 'audio');
-    } catch {
+      lastQueryRef.current = { text: transcript, inputMethod: 'audio' };
+
+      // Send directly without going through sendQuery (which would add another user bubble)
+      const clientMessageId = generateId();
+      const resp = await client.sendTextPrompt({
+        query: transcript,
+        conversation_id: convId,
+        message_id: clientMessageId,
+        triggered_input_type: 'audio',
+        weather_cta_triggered: false,
+        use_entity_extraction: true,
+        retry: false,
+      });
+
+      const answerText = resp.response ?? resp.message ?? '';
+      const inlineFollowUps = resp.follow_up_questions?.map(f => ({
+        follow_up_question_id: f.follow_up_question_id,
+        question: f.question,
+        sequence: f.sequence,
+      })) ?? [];
+      const aiMsgId = generateId();
+      appendMessage({
+        id: aiMsgId,
+        role: 'assistant',
+        text: answerText,
+        timestamp: Date.now(),
+        followUps: inlineFollowUps,
+        contentProviderLogo: resp.content_provider_logo,
+        hideTtsSpeaker: resp.hide_tts_speaker ?? false,
+        serverMessageId: resp.message_id,
+      });
+
+      if (inlineFollowUps.length === 0 && resp.hide_follow_up_question !== true && resp.message_id) {
+        client.getFollowUpQuestions(resp.message_id)
+          .then(fuResp => {
+            const fetched = fuResp.questions?.map(q => ({
+              follow_up_question_id: q.follow_up_question_id,
+              question: q.question,
+              sequence: q.sequence,
+            })) ?? [];
+            if (fetched.length > 0) {
+              setMessages(prev =>
+                prev.map(m => m.id === aiMsgId ? { ...m, followUps: fetched } : m)
+              );
+            }
+          })
+          .catch(() => { /* non-fatal */ });
+      }
+
       setChatState('idle');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      setChatState('error');
     }
-  }, [ensureTokens, ensureConversation, sendQuery, setMessages, setChatState]);
+  }, [appendMessage, ensureTokens, ensureConversation]);
 
   const sendQueryWithImage = useCallback(async (caption: string, base64Image: string): Promise<void> => {
     await sendQuery(caption || 'Analyze this image', 'image', base64Image);
@@ -430,7 +536,20 @@ export function useChat(): UseChatReturn {
   const setLanguage = useCallback((code: string) => {
     setSelectedLanguage(code);
     void TokenStorage.setSelectedLanguage(code).catch(() => {});
+    // Note: server sync requires the integer language ID — use setPreferredLanguage when available
   }, []);
+
+  const setPreferredLanguage = useCallback((language: SupportedLanguage) => {
+    setSelectedLanguage(language.code);
+    void TokenStorage.setSelectedLanguage(language.code).catch(() => {});
+    // Sync the integer language ID to the server so AI responses use the selected language
+    const client = apiClientRef.current;
+    if (!client) return;
+    ensureTokens()
+      .then(() => TokenStorage.getUserId())
+      .then(userId => client.setPreferredLanguage(userId, String(language.id)))
+      .catch(() => { /* best-effort */ });
+  }, [ensureTokens]);
 
   const navigateTo = useCallback((screen: Screen) => {
     setCurrentScreen(prev => {
@@ -450,14 +569,20 @@ export function useChat(): UseChatReturn {
     console.log('[FC.useChat] loadLanguages: ensuring tokens…');
     try {
       await ensureTokens();
-      console.log('[FC.useChat] loadLanguages: fetching supported languages…');
-      const groups = await client.getSupportedLanguages();
+
+      // Priority: host config → TokenStorage (IP geo from initialize_user) → empty (server default)
+      const configCC = config.countryCode ?? '';
+      const storedCC = configCC ? '' : await TokenStorage.getCountryCode();
+      const effectiveCC = configCC || storedCC;
+      console.log('[FC.useChat] loadLanguages: fetching supported languages… countryCode=', effectiveCC || '(none)');
+
+      const groups = await client.getSupportedLanguages(effectiveCC || undefined);
       console.log('[FC.useChat] loadLanguages: received', groups.flatMap(g => g.languages).length, 'languages');
       setAvailableLanguageGroups(groups);
     } catch (err) {
       console.error('[FC.useChat] loadLanguages FAILED:', err);
     }
-  }, [ensureTokens]);
+  }, [ensureTokens, config.countryCode]);
 
   return {
     chatState,
@@ -468,7 +593,9 @@ export function useChat(): UseChatReturn {
     conversationList,
     availableLanguageGroups,
     errorMessage,
+    historyLoading,
     sendQuery,
+    sendReadFullAdvice,
     sendWeatherQuery,
     sendFollowUp,
     retryLastQuery,
@@ -481,6 +608,7 @@ export function useChat(): UseChatReturn {
     transcribeAndSendAudio,
     sendQueryWithImage,
     setLanguage,
+    setPreferredLanguage,
     navigateTo,
     setIsConnected,
   };

@@ -78,6 +78,11 @@ internal final class ChatViewModel: ObservableObject {
     @Published private(set) var languageLoadFailed: Bool = false
     @Published private(set) var historyLoading: Bool = false
 
+    // Weather widget state — kept in sync with FarmerChat.config via updateWeather()
+    @Published internal var weatherTemp: String? = nil
+    @Published internal var weatherLocation: String? = nil
+    @Published internal var weatherCropName: String? = nil
+
     // MARK: - Internal Bookkeeping
 
     private var conversationId: String?
@@ -105,6 +110,11 @@ internal final class ChatViewModel: ObservableObject {
         //  otherwise show onboarding (first launch)
         let onboardingDone = UserDefaults.standard.bool(forKey: "fc_onboarding_done")
         currentScreen = (config.defaultLanguage != nil || onboardingDone) ? .chat : .onboarding
+
+        // Seed weather from config (may already be set if host called configure() with weather data)
+        weatherTemp      = config.weatherTemp
+        weatherLocation  = config.weatherLocation
+        weatherCropName  = config.cropName
 
         if let monitor = FarmerChat.shared.connectivityMonitor {
             connectivityCancellable = monitor.$isConnected
@@ -169,6 +179,26 @@ internal final class ChatViewModel: ObservableObject {
         sendQuery(text: question, inputMethod: "text", weatherCtaTriggered: true)
     }
 
+    /// Called by FarmerChat.updateWeather() to push new weather data into the UI immediately.
+    func updateWeather(temp: String, location: String, cropName: String?) {
+        weatherTemp     = temp.isEmpty ? nil : temp
+        weatherLocation = location.isEmpty ? nil : location
+        weatherCropName = cropName.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Send a "Read Full Advice" query for a pre-generated advisory statement.
+    /// - Parameters:
+    ///   - query: The advisory topic text to display as the user message.
+    ///   - statementId: The pre-generated statement ID from the advisory card.
+    func sendReadFullAdvice(query: String, statementId: String) {
+        sendQuery(
+            text: query,
+            inputMethod: "read_full_advice",
+            statementId: statementId,
+            messageId: ""
+        )
+    }
+
     /// Send a text query (optionally with a base64 image and GPS coordinates from EXIF).
     func sendQuery(
         text: String,
@@ -178,6 +208,8 @@ internal final class ChatViewModel: ObservableObject {
         imageLatitude: String? = nil,
         imageLongitude: String? = nil,
         transcriptionId: String? = nil,
+        statementId: String? = nil,
+        messageId: String? = nil,
         isRetry: Bool = false
     ) {
         guard let client = apiClient else {
@@ -233,7 +265,10 @@ internal final class ChatViewModel: ObservableObject {
                     self.conversationId = conv.conversationId
                 }
                 let convId = self.conversationId!
-                let clientMessageId = UUID().uuidString
+                // localRequestId is purely for analytics event tracking — never sent to the server.
+                // serverMessageId is "" unless the caller explicitly provides a non-empty ID.
+                let localRequestId = UUID().uuidString
+                let serverMessageId: String = messageId ?? ""
                 let sendStart = Date()
 
                 if let base64 = imageData {
@@ -248,7 +283,7 @@ internal final class ChatViewModel: ObservableObject {
                     self.appendMessage(ChatMessage(
                         id: UUID().uuidString,
                         role: "assistant",
-                        text: resp.response,
+                        text: resp.response ?? resp.translatedResponse ?? resp.message ?? "",
                         followUps: resp.followUpQuestions?.map {
                             FollowUp(id: $0.followUpQuestionId, question: $0.question ?? "", sequence: $0.sequence ?? 0)
                         } ?? [],
@@ -258,18 +293,21 @@ internal final class ChatViewModel: ObservableObject {
                     ))
                     self.chatState = .complete
                 } else {
-                    // Text prompt
+                    // Text prompt — pass statementId only for read_full_advice (non-nil, non-empty).
+                    // Regular text queries omit it entirely — matching Android ApiClient behaviour.
                     let resp = try await client.sendTextPrompt(
                         query: text,
                         conversationId: convId,
-                        messageId: clientMessageId,
+                        messageId: serverMessageId,
+                        statementId: statementId,   // nil for text/follow_up, set for read_full_advice
                         triggeredInputType: inputMethod,
                         transcriptionId: transcriptionId,
                         weatherCtaTriggered: weatherCtaTriggered,
                         retry: isRetry
                     )
-                    print("[\(Self.tag)] sendTextPrompt response field='\(resp.response ?? "<nil>")' message='\(resp.message ?? "<nil>")' messageId='\(resp.messageId ?? "<nil>")'")
-                    let answerText = resp.response ?? resp.message ?? ""
+                    print("[\(Self.tag)] sendTextPrompt response='\(resp.response?.prefix(80) ?? "<nil>")' translatedResponse='\(resp.translatedResponse?.prefix(80) ?? "<nil>")' message='\(resp.message?.prefix(80) ?? "<nil>")' messageId='\(resp.messageId ?? "<nil>")'")
+                    // Prefer the main AI response; fall back to translatedResponse, then generic message.
+                    let answerText = resp.response ?? resp.translatedResponse ?? resp.message ?? ""
                     let inlineFollowUps = resp.followUpQuestions?.map {
                         FollowUp(id: $0.followUpQuestionId, question: $0.question ?? "", sequence: $0.sequence ?? 0)
                     } ?? []
@@ -291,7 +329,7 @@ internal final class ChatViewModel: ObservableObject {
                     if resp.hideFollowUpQuestion != true, let msgId = resp.messageId, !msgId.isEmpty {
                         if let fuResp = try? await client.fetchFollowUpQuestions(messageId: msgId) {
                             let fetched = fuResp.questions?.map {
-                                FollowUp(id: $0.followUpQuestionId, question: $0.question, sequence: $0.sequence)
+                                FollowUp(id: $0.followUpQuestionId, question: $0.question ?? "", sequence: $0.sequence ?? 0)
                             } ?? []
                             if !fetched.isEmpty, let idx = self.messages.firstIndex(where: { $0.id == aiMsgId }) {
                                 self.messages[idx].followUps = fetched
@@ -302,7 +340,7 @@ internal final class ChatViewModel: ObservableObject {
 
                 let latencyMs = Int64(Date().timeIntervalSince(sendStart) * 1000)
                 self.emitEvent(.responseReceived(sessionId: self.sessionId,
-                                                  responseId: clientMessageId,
+                                                  responseId: localRequestId,
                                                   latencyMs: latencyMs,
                                                   timestamp: Date()))
             } catch {
@@ -410,7 +448,7 @@ internal final class ChatViewModel: ObservableObject {
             if item.messageTypeId == 7 {
                 guard let qs = item.questions, !qs.isEmpty else { continue }
                 if let lastAiIdx = result.indices.last(where: { result[$0].role == "assistant" }) {
-                    let mapped = qs.map { FollowUp(id: $0.followUpQuestionId, question: $0.question ?? "", sequence: $0.sequence) }
+                    let mapped = qs.map { FollowUp(id: $0.followUpQuestionId, question: $0.question ?? "", sequence: $0.sequence ?? 0) }
                     result[lastAiIdx].followUps = mapped
                 }
             } else if let msg = historyItemToMessage(item) {
@@ -438,7 +476,7 @@ internal final class ChatViewModel: ObservableObject {
         guard let client = apiClient else { return nil }
         do {
             let resp = try await client.transcribeAudio(request)
-            return resp.error ? nil : resp
+            return resp.hasError ? nil : resp
         } catch {
             print("[\(Self.tag)] transcribeAudio failed: \(error)")
             return nil
@@ -569,8 +607,9 @@ internal final class ChatViewModel: ObservableObject {
                 else if !localeCC.isEmpty { effectiveCC = localeCC }
                 else { effectiveCC = "IN" }
 
-                print("[\(Self.tag)] loadLanguages: countryCode='\(effectiveCC)' (config='\(configCC)' token='\(tokenCC)' locale='\(localeCC)')")
-                let groups = try await client.getSupportedLanguages(countryCode: effectiveCC)
+                let stateCode = FarmerChat.getConfig().stateCode ?? ""
+                print("[\(Self.tag)] loadLanguages: countryCode='\(effectiveCC)' stateCode='\(stateCode)' (config='\(configCC)' token='\(tokenCC)' locale='\(localeCC)')")
+                let groups = try await client.getSupportedLanguages(countryCode: effectiveCC, stateCode: stateCode.isEmpty ? nil : stateCode)
                 print("[\(Self.tag)] loadLanguages: received \(groups.flatMap { $0.languages }.count) languages")
                 await MainActor.run {
                     self.availableLanguageGroups = groups
@@ -639,7 +678,7 @@ internal final class ChatViewModel: ObservableObject {
                 role: "assistant",
                 text: item.responseText ?? "",
                 followUps: item.questions?.map { q in
-                    FollowUp(id: q.followUpQuestionId, question: q.question, sequence: q.sequence)
+                    FollowUp(id: q.followUpQuestionId, question: q.question ?? "", sequence: q.sequence ?? 0)
                 } ?? [],
                 contentProviderLogo: item.contentProviderLogo,
                 hideTtsSpeaker: item.hideTtsSpeaker ?? false,

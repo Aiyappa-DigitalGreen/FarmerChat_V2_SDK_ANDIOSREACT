@@ -28,11 +28,52 @@ export interface SDKConfiguration {
   weatherLocation?: string;
   /** Crop chip text on the weather card (e.g. "Rice"). */
   cropName?: string;
+
+  // ── Location / Region ─────────────────────────────────────────────────────
+  /**
+   * ISO 3166-1 alpha-2 country code for language selection (e.g. "IN").
+   * If blank, the SDK uses the country_code from the initialize_user IP-geo response.
+   */
+  countryCode?: string;
+  /** State/province code for more localised language lists (optional). */
+  stateCode?: string;
+
+  // ── Network timeouts ───────────────────────────────────────────────────────
+  /** Request timeout in ms for fast endpoints. Defaults to 15000. */
+  requestTimeoutMs?: number;
+  /** Read timeout in ms for AI inference endpoints. Defaults to 60000. */
+  aiReadTimeoutMs?: number;
+
+  // ── Image ──────────────────────────────────────────────────────────────────
+  /** Image compression quality 0–100. Defaults to 80. */
+  imageCompressionQuality?: number;
+  /** Maximum thumbnail dimension in dp. Defaults to 300. */
+  maxImageDimension?: number;
+  /** Maximum image upload size in bytes. Defaults to 5 MB. */
+  imageSizeLimitBytes?: number;
+
+  // ── Chat ──────────────────────────────────────────────────────────────────
+  /** Maximum messages kept in memory. Defaults to 50. */
+  maxMessagesInMemory?: number;
+
+  // ── Feature Flags ──────────────────────────────────────────────────────
+  /** Show the conversation history screen. Defaults to true. */
+  historyEnabled?: boolean;
+  /** Enable the voice/microphone input button. Defaults to true. */
+  voiceInputEnabled?: boolean;
+  /** Enable the image/camera input button. Defaults to true. */
+  imageInputEnabled?: boolean;
+  /** Show "Powered by FarmerChat" footer. Defaults to true. */
+  showPoweredBy?: boolean;
+  /** Show the user profile / language-switching screen. Defaults to true. */
+  profileEnabled?: boolean;
 }
+
+const GUEST_USER_API_KEY = 'Y2K3kW5R9uQ0fL2X8zI7hT3aJ7';
 
 /** Validates the SDK API key format. Warns (does not throw) for non-production keys. */
 function validateApiKey(key: string): void {
-  if (!key || key === 'demo-key') return; // Allow placeholder keys in development
+  if (!key || key === GUEST_USER_API_KEY) return; // Allow the guest key in development
   if (!key.match(/^fc_(live|test)_[A-Za-z0-9]{16,}$/)) {
     console.warn(
       `[FarmerChat] Unexpected sdkApiKey format. Expected fc_live_<16+ chars> or fc_test_<16+ chars>, got: "${key}"`,

@@ -7,6 +7,8 @@ const KEYS = {
   DEVICE_ID:         '@fc_device_id',
   ONBOARDING_DONE:   '@fc_onboarding_done',
   SELECTED_LANGUAGE: '@fc_selected_language',
+  COUNTRY_CODE:      '@fc_country_code',
+  STATE:             '@fc_state',
 } as const;
 
 /**
@@ -81,6 +83,21 @@ export const TokenStorage = {
 
   async setSelectedLanguage(code: string): Promise<void> {
     await AsyncStorage.setItem(KEYS.SELECTED_LANGUAGE, code);
+  },
+
+  async getCountryCode(): Promise<string> {
+    return (await AsyncStorage.getItem(KEYS.COUNTRY_CODE)) ?? '';
+  },
+
+  async saveCountryInfo(countryCode: string, state: string): Promise<void> {
+    const pairs: [string, string][] = [];
+    if (countryCode) pairs.push([KEYS.COUNTRY_CODE, countryCode]);
+    if (state) pairs.push([KEYS.STATE, state]);
+    if (pairs.length > 0) await AsyncStorage.multiSet(pairs);
+  },
+
+  async getState(): Promise<string> {
+    return (await AsyncStorage.getItem(KEYS.STATE)) ?? '';
   },
 };
 

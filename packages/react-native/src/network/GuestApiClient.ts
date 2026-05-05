@@ -39,6 +39,11 @@ export const GuestApiClient = {
       data.user_id ?? '',
     );
 
+    // Persist IP-geolocation data for country-specific language loading
+    if (data.country_code || data.state) {
+      await TokenStorage.saveCountryInfo(data.country_code ?? '', data.state ?? '');
+    }
+
     return data;
   },
 

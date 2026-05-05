@@ -63,6 +63,7 @@ internal final class ChatViewModel: ObservableObject {
     @Published private(set) var availableLanguages: [SupportedLanguage] = []
     @Published private(set) var conversationList: [ConversationListItem] = []
     @Published private(set) var starterQuestions: [String] = []
+    @Published private(set) var historyError: String? = nil
 
     private var cancellables = Set<AnyCancellable>()
     private var conversationId: String?
@@ -129,7 +130,19 @@ internal final class ChatViewModel: ObservableObject {
 
     // MARK: - Send query
 
-    func sendQuery(text: String, inputMethod: String = "text", weatherCtaTriggered: Bool = false, isRetry: Bool = false) {
+    /// Send a "Read Full Advice" query for a pre-generated advisory statement.
+    func sendReadFullAdvice(query: String, statementId: String) {
+        sendQuery(text: query, inputMethod: "read_full_advice", statementId: statementId, messageId: "")
+    }
+
+    func sendQuery(
+        text: String,
+        inputMethod: String = "text",
+        weatherCtaTriggered: Bool = false,
+        statementId: String? = nil,
+        messageId: String? = nil,
+        isRetry: Bool = false
+    ) {
         guard let client = apiClient else {
             chatState = .error(code: "sdk_not_initialized", message: "SDK not initialized", retryable: false)
             return
@@ -168,17 +181,21 @@ internal final class ChatViewModel: ObservableObject {
                 }
                 guard let convId = self.conversationId else { return }
 
+                // Always send message_id; defaults to "" when caller doesn't provide one.
+                let serverMessageId: String = messageId ?? ""
+
                 let resp = try await client.sendTextPrompt(
                     query: text,
                     conversationId: convId,
-                    messageId: UUID().uuidString,
+                    messageId: serverMessageId,
+                    statementId: statementId,   // nil for text/follow_up, set for read_full_advice
                     triggeredInputType: inputMethod,
                     weatherCtaTriggered: weatherCtaTriggered,
                     retry: isRetry
                 )
 
-                print("[\(Self.tag)] sendTextPrompt response='\(resp.response ?? "<nil>")' message='\(resp.message ?? "<nil>")' messageId='\(resp.messageId ?? "<nil>")'")
-                let responseText = resp.response ?? resp.message ?? ""
+                print("[\(Self.tag)] sendTextPrompt response='\(resp.response ?? "<nil>")' translatedResponse='\(resp.translatedResponse ?? "<nil>")' message='\(resp.message ?? "<nil>")' messageId='\(resp.messageId ?? "<nil>")'")
+                let responseText = resp.response ?? resp.translatedResponse ?? resp.message ?? ""
                 let inlineFollowUps = resp.followUpQuestions ?? []
                 let aiMsgId = UUID().uuidString
                 let aiMsg = ChatMessage(id: aiMsgId, role: "assistant", text: responseText, followUps: inlineFollowUps,
@@ -191,7 +208,7 @@ internal final class ChatViewModel: ObservableObject {
                     if let fuResp = try? await client.fetchFollowUpQuestions(messageId: msgId) {
                         let mapped = fuResp.questions?.map {
                             FollowUpQuestionOption(followUpQuestionId: $0.followUpQuestionId,
-                                                   question: $0.question, sequence: $0.sequence)
+                                                   question: $0.question, sequence: $0.sequence ?? 0)
                         } ?? []
                         if !mapped.isEmpty {
                             self.updateMessage(id: aiMsg.id) { $0.followUps = mapped }
@@ -234,12 +251,7 @@ internal final class ChatViewModel: ObservableObject {
     }
 
     func submitFeedback(messageId: String, rating: String, comment: String? = nil) {
-        Task { [weak self] in
-            guard let self, let client = self.apiClient else { return }
-            // Best-effort; ignore errors silently to avoid disrupting UX
-            _ = try? await client.trackFollowUpClick(question: messageId)
-            self.updateMessage(id: messageId) { $0.feedbackRating = rating }
-        }
+        updateMessage(id: messageId) { $0.feedbackRating = rating }
     }
 
     // MARK: - Image analysis
@@ -248,6 +260,7 @@ internal final class ChatViewModel: ObservableObject {
                             query: String? = nil,
                             latitude: String? = nil, longitude: String? = nil) {
         guard let client = apiClient else { return }
+        lastQuery = (text: query ?? "", inputMethod: "image")
         let userMsg = ChatMessage(id: UUID().uuidString, role: "user",
                                   text: query ?? "", inputMethod: "image", imageData: base64Image)
         appendMessage(userMsg)
@@ -280,7 +293,7 @@ internal final class ChatViewModel: ObservableObject {
                 let inlineFollowUps = resp.followUpQuestions ?? []
                 let aiMsgId = UUID().uuidString
                 let aiMsg = ChatMessage(
-                    id: aiMsgId, role: "assistant", text: resp.response,
+                    id: aiMsgId, role: "assistant", text: resp.response ?? resp.translatedResponse ?? resp.message ?? "",
                     followUps: inlineFollowUps,
                     hideTtsSpeaker: resp.hideTtsSpeaker ?? false,
                     serverMessageId: resp.messageId
@@ -288,11 +301,11 @@ internal final class ChatViewModel: ObservableObject {
                 self.appendMessage(aiMsg)
                 self.chatState = .complete
                 // Prefer the dedicated follow-up endpoint over the inline list.
-                if !resp.messageId.isEmpty {
-                    if let fuResp = try? await client.fetchFollowUpQuestions(messageId: resp.messageId) {
+                if let imgMsgId = resp.messageId, !imgMsgId.isEmpty {
+                    if let fuResp = try? await client.fetchFollowUpQuestions(messageId: imgMsgId) {
                         let mapped = fuResp.questions?.map {
                             FollowUpQuestionOption(followUpQuestionId: $0.followUpQuestionId,
-                                                   question: $0.question, sequence: $0.sequence)
+                                                   question: $0.question, sequence: $0.sequence ?? 0)
                         } ?? []
                         if !mapped.isEmpty { self.updateMessage(id: aiMsgId) { $0.followUps = mapped } }
                     }
@@ -308,12 +321,29 @@ internal final class ChatViewModel: ObservableObject {
 
     func transcribeAndSendAudio(_ audioData: Data, conversationId: String? = nil) {
         guard let client = apiClient else { return }
+
+        // Show placeholder bubble immediately so the user sees feedback during transcription
+        let audioMsgId = UUID().uuidString
+        appendMessage(ChatMessage(id: audioMsgId, role: "user", text: "🎤 …", inputMethod: "audio"))
         chatState = .sending
 
         Task { [weak self] in
             guard let self else { return }
             do {
                 await self.ensureGuestTokens()
+
+                // Ensure a conversation exists before transcribing
+                if self.conversationId == nil {
+                    if let syncTask = self.languageSyncTask {
+                        await syncTask.value; self.languageSyncTask = nil
+                    } else {
+                        await self.syncStoredLanguageIfNeeded()
+                    }
+                    let userId = await TokenStore.shared.userId
+                    let conv = try await client.createNewConversation(userId: userId)
+                    self.conversationId = conv.conversationId
+                }
+
                 let userId = await TokenStore.shared.userId
                 let request = TranscribeAudioRequest(
                     audioData: audioData, userId: userId,
@@ -321,11 +351,53 @@ internal final class ChatViewModel: ObservableObject {
                     language: self.selectedLanguage
                 )
                 let resp = try await client.transcribeAudio(request)
-                if resp.error { throw NetworkError.unknown("Transcription failed") }
-                let text = resp.heardInputQuery ?? ""
-                self.sendQuery(text: text, inputMethod: "audio")
+                if resp.hasError { throw NetworkError.unknown("Transcription failed") }
+                let transcript = resp.heardInputQuery?.trimmingCharacters(in: .whitespaces) ?? ""
+
+                guard !transcript.isEmpty else {
+                    self.updateMessage(id: audioMsgId) { $0.text = "⚠️ Could not understand audio" }
+                    self.chatState = .idle
+                    return
+                }
+
+                // Update the placeholder bubble in-place — no second user bubble
+                self.updateMessage(id: audioMsgId) { $0.text = transcript }
+
+                // Send the transcript directly (bypasses sendQuery to avoid a duplicate user bubble)
+                guard let convId = self.conversationId else { return }
+                let serverMessageId = UUID().uuidString
+                let aiResp = try await client.sendTextPrompt(
+                    query: transcript,
+                    conversationId: convId,
+                    messageId: serverMessageId,
+                    statementId: nil,
+                    triggeredInputType: "audio",
+                    transcriptionId: resp.transcriptionId,
+                    weatherCtaTriggered: false,
+                    retry: false
+                )
+                let responseText = aiResp.response ?? aiResp.translatedResponse ?? aiResp.message ?? ""
+                let inlineFollowUps = aiResp.followUpQuestions ?? []
+                let aiMsgId = UUID().uuidString
+                let aiMsg = ChatMessage(id: aiMsgId, role: "assistant", text: responseText,
+                                        followUps: inlineFollowUps,
+                                        hideTtsSpeaker: aiResp.hideTtsSpeaker ?? false,
+                                        serverMessageId: aiResp.messageId)
+                self.appendMessage(aiMsg)
+                self.chatState = .complete
+
+                if aiResp.hideFollowUpQuestion != true, let msgId = aiResp.messageId, !msgId.isEmpty {
+                    if let fuResp = try? await client.fetchFollowUpQuestions(messageId: msgId) {
+                        let mapped = fuResp.questions?.map {
+                            FollowUpQuestionOption(followUpQuestionId: $0.followUpQuestionId,
+                                                   question: $0.question, sequence: $0.sequence ?? 0)
+                        } ?? []
+                        if !mapped.isEmpty { self.updateMessage(id: aiMsgId) { $0.followUps = mapped } }
+                    }
+                }
             } catch {
                 print("[\(Self.tag)] transcribeAudio failed: \(error)")
+                self.updateMessage(id: audioMsgId) { $0.text = "⚠️ Could not understand audio" }
                 self.chatState = .error(code: "audio_error", message: error.localizedDescription, retryable: true)
             }
         }
@@ -335,6 +407,7 @@ internal final class ChatViewModel: ObservableObject {
 
     func loadConversationList() {
         guard let client = apiClient else { return }
+        historyError = nil
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -344,6 +417,7 @@ internal final class ChatViewModel: ObservableObject {
                 self.conversationList = list
             } catch {
                 print("[\(Self.tag)] loadConversationList failed: \(error)")
+                self.historyError = error.localizedDescription
             }
         }
     }
@@ -387,7 +461,7 @@ internal final class ChatViewModel: ObservableObject {
                 if let lastIdx = result.indices.last(where: { result[$0].role == "assistant" }) {
                     result[lastIdx].followUps = qs.map {
                         FollowUpQuestionOption(followUpQuestionId: $0.followUpQuestionId,
-                                               question: $0.question, sequence: $0.sequence)
+                                               question: $0.question, sequence: $0.sequence ?? 0)
                     }
                 }
             } else if let msg = historyItemToMessage(item) {
@@ -420,7 +494,7 @@ internal final class ChatViewModel: ObservableObject {
             guard !text.isEmpty else { return nil }
             let followUps = item.questions?.map {
                 FollowUpQuestionOption(followUpQuestionId: $0.followUpQuestionId,
-                                      question: $0.question, sequence: $0.sequence)
+                                      question: $0.question, sequence: $0.sequence ?? 0)
             } ?? []
             return ChatMessage(id: item.messageId, role: "assistant", text: text,
                                followUps: followUps,
@@ -455,8 +529,9 @@ internal final class ChatViewModel: ObservableObject {
                 else if !localeCC.isEmpty { effectiveCC = localeCC }
                 else { effectiveCC = "IN" }
 
-                print("[\(Self.tag)] loadLanguages: countryCode='\(effectiveCC)'")
-                let groups = try await client.getSupportedLanguages(countryCode: effectiveCC)
+                let stateCode = self.config.stateCode ?? ""
+                print("[\(Self.tag)] loadLanguages: countryCode='\(effectiveCC)' stateCode='\(stateCode)'")
+                let groups = try await client.getSupportedLanguages(countryCode: effectiveCC, stateCode: stateCode.isEmpty ? nil : stateCode)
                 let allLanguages = groups.flatMap { $0.languages }
                 self.availableLanguages = allLanguages
 
